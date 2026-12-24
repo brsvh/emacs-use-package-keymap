@@ -56,13 +56,24 @@ and include ~use-package-keymap~:
 
 ** Quick Start
 
-Load ~use-package-keymap~ before evaluating ~use-package~ declarations that use
-~:keymap~ or ~:keymap*~.  Both keywords imply deferred loading (unless
+When installed through a package manager that loads generated autoloads
+(~package.el~, ~straight.el~, ~elpaca~, or Nix with package activation),
+~:keymap~ and ~:keymap*~ register automatically as soon as ~use-package~ loads,
+with no explicit ~(require 'use-package-keymap)~ required.  For byte-compiled
+~init.elc~ configurations, the autoloads also initialize
+~use-package-keymap-override-map~ and ~use-package-keymap--autoload~ so
+~:keymap~, ~:keymap*~, and ~:autoload-keymap~ work at runtime without loading
+~use-package~.
+
+For a manual source checkout on ~load-path~ without generated autoloads, load
+~use-package-keymap~ explicitly with ~(require 'use-package-keymap)~ before
+using ~:keymap~ or ~:keymap*~.  Both keywords imply deferred loading (unless
 ~:demand t~ or ~:defer nil~ is given) and generate autoloads for bound command
 symbols automatically.
 
 #+begin_src emacs-lisp
-(require 'use-package-keymap)
+;; Needed only when running from source without generated autoloads:
+;; (require 'use-package-keymap)
 
 ;; Single global binding (no extra enclosing list needed).
 (use-package foo

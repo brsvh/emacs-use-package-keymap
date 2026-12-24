@@ -52,13 +52,16 @@
 
 ;;;; Override keymap
 
+;;;###autoload
 (defvar use-package-keymap-override-map (make-sparse-keymap)
   "High-priority global keymap populated by `:keymap*'.")
 
+;;;###autoload
 (defvar use-package-keymap--override-alist
-  `((t . ,use-package-keymap-override-map))
+  (list (cons t use-package-keymap-override-map))
   "Emulation mode map alist for `use-package-keymap-override-map'.")
 
+;;;###autoload
 (add-to-list 'emulation-mode-map-alists
              'use-package-keymap--override-alist)
 
@@ -937,6 +940,9 @@ ARGS are normalized action records; REST and STATE are forwarded to
     (setq use-package-keywords
           (use-package-list-insert
            :keymap* use-package-keywords anchor))))
+
+;;;###autoload (with-eval-after-load 'use-package-core
+;;;###autoload   (require 'use-package-keymap))
 
 (provide 'use-package-keymap)
 ;;; use-package-keymap.el ends here

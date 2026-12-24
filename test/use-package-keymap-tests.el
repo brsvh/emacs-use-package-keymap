@@ -28,6 +28,7 @@
 (require 'bytecomp)
 (require 'cl-lib)
 (require 'ert)
+(require 'package)
 (require 'use-package-keymap)
 
 ;;;; Test helpers
@@ -866,6 +867,112 @@
               (should (eq (byte-compile-file src-file) t))))
         (ignore-errors (delete-file src-file))
         (ignore-errors (delete-file elc-file))))))
+
+;;;; 15. Autoload auto-registration and decoupled `init.elc' runtime
+
+(defun use-package-keymap-test--run-child (args)
+  "Run a batch child Emacs with ARGS and fail with output on error."
+  (let ((emacs-bin (expand-file-name
+                    invocation-name invocation-directory)))
+    (with-temp-buffer
+      (let ((code (apply #'call-process
+                         emacs-bin nil t nil "-Q" "--batch" args)))
+        (unless (= code 0)
+          (ert-fail (format "Child Emacs exited %d:\n%s"
+                            code (buffer-string))))))))
+
+(ert-deftest use-package-keymap-test-autoloads-and-decoupled-elc ()
+  "Verify package autoloads register lazily and support `init.elc'."
+  (let* ((pkg-dir (make-temp-file "upk-pkg-" t))
+         (src-lib (or (locate-library "use-package-keymap.el")
+                      (error "Cannot locate use-package-keymap.el")))
+         (copied-lib (expand-file-name
+                      "use-package-keymap.el" pkg-dir))
+         (autoloads (expand-file-name
+                     "use-package-keymap-autoloads.el" pkg-dir))
+         (init-el (expand-file-name "init.el" pkg-dir))
+         (init-elc (expand-file-name "init.elc" pkg-dir)))
+    (unwind-protect
+        (progn
+          (copy-file src-lib copied-lib t)
+          (package-generate-autoloads "use-package-keymap" pkg-dir)
+          (should (file-exists-p autoloads))
+          ;; 1. Auto-register after `use-package' loads (no require).
+          (use-package-keymap-test--run-child
+           (list
+            "-l" autoloads
+            "--eval"
+            (prin1-to-string
+             '(progn
+                (when (featurep 'use-package-keymap)
+                  (error "Loaded eagerly"))
+                (unless (keymapp use-package-keymap-override-map)
+                  (error "Override map not initialized"))
+                (unless (memq 'use-package-keymap--override-alist
+                              emulation-mode-map-alists)
+                  (error "Override alist not registered"))
+                ;; Directly invoke autoloaded `use-package'.
+                (eval '(use-package upk-auto-demo
+                         :keymap ("C-c f" . forward-char)
+                         :keymap* ("M-o" . backward-char))
+                      t)
+                (unless (featurep 'use-package-keymap)
+                  (error "Did not auto-register"))
+                (when (featurep 'bind-key)
+                  (error "Loaded bind-key"))
+                (unless (eq (keymap-lookup
+                             (current-global-map) "C-c f")
+                            #'forward-char)
+                  (error "Global key not bound"))
+                (unless (eq (keymap-lookup
+                             use-package-keymap-override-map "M-o")
+                            #'backward-char)
+                  (error "Override key not bound"))))))
+          ;; 2. Compile `init.el' using `(require 'use-package)' at
+          ;; compile time, then run `init.elc' without `use-package'.
+          (with-temp-file init-el
+            (insert
+             ";;; init.el --- Test -*- lexical-binding: t; -*-\n"
+             "(eval-when-compile\n"
+             "  (require 'use-package))\n"
+             "(use-package upk-elc-demo\n"
+             "  :keymap (\"C-c f\" . forward-char)\n"
+             "  :keymap* (\"M-o\" . backward-char))\n"))
+          (use-package-keymap-test--run-child
+           (list
+            "-l" autoloads
+            "--eval"
+            (prin1-to-string
+             `(progn
+                (require 'bytecomp)
+                (let ((byte-compile-error-on-warn t))
+                  (unless (eq (byte-compile-file ,init-el) t)
+                    (error "Compile failed")))))))
+          (should (file-exists-p init-elc))
+          (use-package-keymap-test--run-child
+           (list
+            "-l" autoloads
+            "-l" init-elc
+            "--eval"
+            (prin1-to-string
+             '(progn
+                ;; Neither `use-package' nor our .el was loaded.
+                (when (featurep 'use-package-core)
+                  (error "Feature `use-package-core' loaded"))
+                (when (featurep 'use-package-keymap)
+                  (error "Feature `use-package-keymap' loaded"))
+                (unless (eq (keymap-lookup
+                             (current-global-map) "C-c f")
+                            #'forward-char)
+                  (error "Global key missing"))
+                (let ((local-map (make-sparse-keymap)))
+                  (keymap-set local-map "M-o" #'ignore)
+                  (with-temp-buffer
+                    (use-local-map local-map)
+                    (unless (eq (key-binding (kbd "M-o"))
+                                #'backward-char)
+                      (error "Override key did not win")))))))))
+      (ignore-errors (delete-directory pkg-dir t)))))
 
 (provide 'use-package-keymap-tests)
 ;;; use-package-keymap-tests.el ends here
