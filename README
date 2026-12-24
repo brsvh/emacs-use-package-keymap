@@ -94,10 +94,10 @@ immediately before ~:bind~ (after ~:after~ and before ~:init~ and ~:config~).
 
 - ~:keymap~ :: Defaults to ~global-map~ (immediate evaluation) and accepts
   ~(KEY . TARGET)~ bindings together with ~:map~, ~:package~, ~:prefix-map~,
-  ~:prefix~, ~:prefix-docstring~, ~:filter~, ~:unset~, and ~:autoload-keymap~.
+  ~:prefix~, ~:prefix-docstring~, ~:filter~, ~:remove~, and ~:autoload-keymap~.
 - ~:keymap*~ :: Targets ~use-package-keymap-override-map~ (immediate
   evaluation, emulation priority via ~emulation-mode-map-alists~) and accepts
-  ~(KEY . TARGET)~ bindings together with ~:filter~, ~:unset~, and
+  ~(KEY . TARGET)~ bindings together with ~:filter~, ~:remove~, and
   ~:autoload-keymap~.
 
 Macroexpansion follows a strict three-part sandwich order:
@@ -120,7 +120,7 @@ merged in declaration order and still coalesce adjacent same-host blocks.
 
 ** Key Specifications
 
-Every key specification (in bindings, ~:prefix~, ~:unset~, and
+Every key specification (in bindings, ~:prefix~, ~:remove~, and
 ~:autoload-keymap~) is normalized to a ~key-valid-p~ string at compile time.
 
 | Input Form                 | Normalized Result         | Notes              |
@@ -214,7 +214,7 @@ targets with ~:map~ resets any active ~:filter~ to ~nil~:
   (for example, when the keymap already exists or was created in ~:init~).
 
 ~:package~ is only permitted inside a non-global ~:map~ block and must appear
-before any bindings, ~:unset~, ~:autoload-keymap~, or ~:prefix-map~ entries in
+before any bindings, ~:remove~, ~:autoload-keymap~, or ~:prefix-map~ entries in
 that block.
 
 #+begin_src emacs-lisp
@@ -241,15 +241,15 @@ that block.
            ("C-c F" . foo-close)))
 #+end_src
 
-*** Removing vs. Masking Bindings (~:unset~ and ~nil~)
+*** Removing vs. Masking Bindings (~:remove~ and ~nil~)
 
-~:unset~ accepts a single key specification or a list of key specifications and
-always passes ~REMOVE = t~ to ~keymap-unset~ / ~keymap-global-unset~.
+~:remove~ accepts a single key specification or a list of key specifications
+and always passes ~REMOVE = t~ to ~keymap-unset~ / ~keymap-global-unset~.
 
 | Form          | Generated Call             | Parent Keymap Effect          |
 |---------------+----------------------------+-------------------------------|
 | ~("a" . nil)~ | ~(keymap-set map "a" nil)~ | Masks parent; lookup is ~nil~ |
-| ~:unset "a"~  | ~(keymap-unset map "a" t)~ | Removes slot; parent shows    |
+| ~:remove "a"~ | ~(keymap-unset map "a" t)~ | Removes slot; parent shows    |
 
 #+begin_src emacs-lisp
 (use-package foo
@@ -258,8 +258,8 @@ always passes ~REMOVE = t~ to ~keymap-unset~ / ~keymap-global-unset~.
            ;; Block inherited binding on "a".
            ("a" . nil)
            ;; Physically remove "b", "c", and C-<f5> so parent bindings apply.
-           :unset "b"
-           :unset ("c" [C-f5])))
+           :remove "b"
+           :remove ("c" [C-f5])))
 #+end_src
 
 *** Conditional Bindings (~:filter~)
@@ -278,7 +278,7 @@ otherwise.  Clear the active filter with ~:filter nil~.
   disabled.
 - Switching targets with ~:map~ or ~:prefix-map~ automatically resets ~:filter~
   to ~nil~.
-- ~:unset~ and ~:autoload-keymap~ cannot be used while ~:filter~ is active;
+- ~:remove~ and ~:autoload-keymap~ cannot be used while ~:filter~ is active;
   clear the filter with ~:filter nil~ first.
 
 #+begin_src emacs-lisp
@@ -291,7 +291,7 @@ otherwise.  Clear the active filter with ~:filter nil~.
            :filter nil
            ;; Unfiltered binding and static removal after clearing `:filter'.
            ("c" . foo-gamma)
-           :unset "d"
+           :remove "d"
            ;; Switching `:map' resets any active `:filter' automatically.
            :filter (bound-and-true-p foo-minor-mode)
            :map baz-mode-map
@@ -386,7 +386,7 @@ keymap):
 ~:keymap*~ targets ~use-package-keymap-override-map~, which is registered in
 ~emulation-mode-map-alists~ and therefore takes precedence over major-mode and
 ordinary minor-mode keymaps.  It supports ~(KEY . TARGET)~, ~:filter~,
-~:unset~, and ~:autoload-keymap~, and rejects ~:map~, ~:package~,
+~:remove~, and ~:autoload-keymap~, and rejects ~:map~, ~:package~,
 ~:prefix-map~, ~:prefix~, and ~:prefix-docstring~ at compile time.
 
 #+begin_src emacs-lisp
@@ -395,14 +395,14 @@ ordinary minor-mode keymaps.  It supports ~(KEY . TARGET)~, ~:filter~,
             :filter (not (minibufferp))
             ("M-j" . ("Jump with foo" . foo-jump))
             :filter nil
-            :unset "M-k"
+            :remove "M-k"
             :autoload-keymap ("M-f" . foo-command-map)))
 #+end_src
 
 ** Combined Example
 
 The example below combines ~:init~, multiple ~:keymap~ clauses, ~:keymap*~,
-multi-map coalescing, ~:filter~, ~:unset~, nested ~:prefix-map~ declarations,
+multi-map coalescing, ~:filter~, ~:remove~, nested ~:prefix-map~ declarations,
 and ~:autoload-keymap~ in one ~use-package~ declaration:
 
 #+begin_src emacs-lisp
@@ -422,7 +422,7 @@ and ~:autoload-keymap~ in one ~use-package~ declaration:
            ("b" . ("Beta" . foo-beta))
            :filter nil
            ("c" . nil)
-           :unset ("d" "e")
+           :remove ("d" "e")
            :prefix-map foo-qux-map
            :prefix "C-c q"
            :prefix-docstring "Qux helpers for bar and baz."
@@ -445,10 +445,10 @@ In this declaration:
   because ~(defvar-keymap foo-qux-map ...)~ declares it inline.
 - ~:init~ runs before any keymap bindings so ~foo-ready-map~ and
   ~foo-context-active~ are already initialized.
-- Adjacent ~bar-mode-map~ and ~baz-mode-map~ bindings and unsets coalesce into
-  one ~(with-eval-after-load 'bar ...)~ block; ~foo-qux-map~ is then declared
-  at top level via ~defvar-keymap~, and its attachment to both maps coalesces
-  into a ~(with-eval-after-load 'bar ...)~ block.
+- Adjacent ~bar-mode-map~ and ~baz-mode-map~ bindings and removals coalesce
+  into one ~(with-eval-after-load 'bar ...)~ block; ~foo-qux-map~ is then
+  declared at top level via ~defvar-keymap~, and its attachment to both maps
+  coalesces into a ~(with-eval-after-load 'bar ...)~ block.
 - ~foo-qux-map~ and ~foo-ready-map~ bindings execute immediately at top level.
 - Autoloads are generated only for ~foo-dispatch~, ~foo-grep~, ~foo-jump~,
   ~foo-refresh~, ~foo-alpha~, ~foo-beta~, ~foo-qux-run~, ~foo-exec~,

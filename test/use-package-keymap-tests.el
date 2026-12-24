@@ -251,13 +251,13 @@
      (use-package-normalize/:keymap 'demo :keymap (list bad-arg))
      :type 'error)))
 
-;;;; 5. `:unset' (REMOVE = t) vs `(KEY . nil)' inheritance
+;;;; 5. `:remove' (REMOVE = t) vs `(KEY . nil)' inheritance
 
 (defvar use-package-keymap-test--parent-map nil)
 (defvar use-package-keymap-test--child-map nil)
 
-(ert-deftest use-package-keymap-test-unset-vs-nil-inheritance ()
-  "Verify `:unset' restores inheritance while nil blocks it."
+(ert-deftest use-package-keymap-test-remove-vs-nil-inheritance ()
+  "Verify `:remove' restores inheritance while nil blocks it."
   (let ((use-package-keymap-test--parent-map (make-sparse-keymap))
         (use-package-keymap-test--child-map (make-sparse-keymap)))
     (set-keymap-parent use-package-keymap-test--child-map
@@ -271,12 +271,12 @@
     (keymap-set use-package-keymap-test--child-map "c" #'forward-char)
     (keymap-set use-package-keymap-test--child-map "d" #'forward-char)
     (let ((form
-           '(use-package upk-test-unset
+           '(use-package upk-test-remove
               :keymap (:map use-package-keymap-test--child-map
                             :package nil
                             ("a" . nil)
-                            :unset "b"
-                            :unset ("c" "d")))))
+                            :remove "b"
+                            :remove ("c" "d")))))
       (eval form t)
       (should-not
        (keymap-lookup use-package-keymap-test--child-map "a"))
@@ -288,7 +288,11 @@
            #'ignore))
       (should
        (eq (keymap-lookup use-package-keymap-test--child-map "d")
-           #'ignore)))))
+           #'ignore))))
+  ;; Legacy `:unset' directive is not accepted.
+  (should-error
+   (use-package-normalize/:keymap 'demo :keymap '((:unset "C-c a")))
+   :type 'error))
 
 ;;;; 6. `:map', `:package', coalescing, and `:package' errors
 
@@ -299,7 +303,7 @@
              :keymap (:map (c-mode-map c++-mode-map)
                            :package cc-mode
                            ("C-c a" . demo-a)
-                           :unset "C-c b"
+                           :remove "C-c b"
                            :map demo-mode-map
                            ("C-c c" . demo-c)
                            :map ready-map
@@ -349,7 +353,7 @@
              (:package other ("a" . demo-a))
              (:map global-map :package other ("a" . demo-a))
              (:map demo-map ("a" . demo-a) :package other)
-             (:map demo-map :unset "a" :package other)
+             (:map demo-map :remove "a" :package other)
              (:map demo-map :package p1 :package p2 ("a" . demo-a))
              (:map demo-map :package "str" ("a" . demo-a))))
     (should-error
@@ -370,7 +374,7 @@
         (use-local-map local-map)
         (should (eq (key-binding (kbd "C-c o")) #'forward-char)))
       (eval '(use-package upk-star-demo
-               :keymap* (:unset "C-c o"))
+               :keymap* (:remove "C-c o"))
             t)
       (with-temp-buffer
         (use-local-map local-map)
@@ -469,10 +473,10 @@
             [?x ?y]))))
 
 (ert-deftest use-package-keymap-test-filter-mutex-errors ()
-  "Reject `:unset' and `:autoload-keymap' while `:filter' is active."
+  "Reject `:remove' and `:autoload-keymap' while `:filter' is active."
   (should-error
    (use-package-normalize/:keymap
-    'demo :keymap '((:filter t :unset "C-c a")))
+    'demo :keymap '((:filter t :remove "C-c a")))
    :type 'error)
   (should-error
    (use-package-normalize/:keymap
@@ -480,7 +484,7 @@
    :type 'error)
   (should-error
    (use-package-normalize/:keymap*
-    'demo :keymap* '((:filter t :unset "C-c a")))
+    'demo :keymap* '((:filter t :remove "C-c a")))
    :type 'error)
   (should-error
    (use-package-normalize/:keymap*
@@ -836,14 +840,14 @@
                "   (\"C-c m\" . (menu-item \"M\" ignore :enable t))\n"
                "   (\"C-c k\" . \"C-a C-k\")\n"
                "   (\"C-c n\" . nil)\n"
-               "   :unset \"C-c u\"\n"
+               "   :remove \"C-c u\"\n"
                "   :autoload-keymap (\"C-c p\" . upk-bc-ext-map)\n"
                "   :map upk-bc-mode-map\n"
                "   :filter upk-bc-flag\n"
                "   (\"a\" . upk-bc-local-a)\n"
                "   (\"b\" . (\"Local B\" . upk-bc-local-b))\n"
                "   :filter nil\n"
-               "   :unset (\"x\" \"y\")\n"
+               "   :remove (\"x\" \"y\")\n"
                "   :map (upk-bc-m1 upk-bc-m2)\n"
                "   :package upk-bc-other\n"
                "   :autoload-keymap (\"z\" . (\"Z\" . upk-bc-z))\n"
@@ -856,7 +860,7 @@
                "   :filter upk-bc-flag\n"
                "   (\"M-p\" . (\"Star P\" . upk-bc-star-p))\n"
                "   :filter nil\n"
-               "   :unset \"M-u\"\n"
+               "   :remove \"M-u\"\n"
                "   :autoload-keymap (\"M-k\" . upk-bc-star-map)))\n"))
             (let ((inhibit-message t)
                   (byte-compile-error-on-warn t)

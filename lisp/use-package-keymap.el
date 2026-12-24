@@ -38,11 +38,11 @@
 ;; - `:package PKG' / `:package nil'
 ;; - `:prefix-map VAR' + `:prefix KEY' [+ `:prefix-docstring DOC']
 ;; - `:filter SEXP' / `:filter nil'
-;; - `:unset KEY' / `:unset (KEY1 KEY2 ...)'
+;; - `:remove KEY' / `:remove (KEY1 KEY2 ...)'
 ;; - `:autoload-keymap ENTRY' / `:autoload-keymap (ENTRY1 ...)'
 ;;
 ;; `:keymap*' binds into `use-package-keymap-override-map' (registered
-;; in `emulation-mode-map-alists') and supports `:filter', `:unset',
+;; in `emulation-mode-map-alists') and supports `:filter', `:remove',
 ;; `:autoload-keymap', and regular `(KEY . TARGET)' bindings.
 
 ;;; Code:
@@ -69,7 +69,7 @@
 
 (defvar use-package-keymap--dsl-keywords
   '(:map :package :prefix-map :prefix :prefix-docstring
-         :filter :unset :autoload-keymap)
+         :filter :remove :autoload-keymap)
   "Directive keywords recognized inside `:keymap' clauses.")
 
 (defvar use-package-keymap--star-forbidden-keywords
@@ -387,8 +387,8 @@ Return a deduplicated list of keymap variable symbols."
         name keyword arg)))
     maps))
 
-(defun use-package-keymap--parse-unset-arg (name keyword arg)
-  "Validate `:unset' argument ARG and return normalized key strings.
+(defun use-package-keymap--parse-remove-arg (name keyword arg)
+  "Validate `:remove' argument ARG and return normalized key strings.
 NAME and KEYWORD are included in error messages."
   (cond
    ((use-package-keymap--key-head-p arg)
@@ -400,7 +400,7 @@ NAME and KEYWORD are included in error messages."
    (t
     (use-package-error
      (format
-      "%s: %s: `:unset' expects a key or non-empty key list, got %S"
+      "%s: %s: `:remove' expects a key or non-empty key list, got %S"
       name keyword arg)))))
 
 (defun use-package-keymap--parse-autoload-arg (name keyword arg)
@@ -610,21 +610,21 @@ When STAR-P is non-nil, enforce `:keymap*' restrictions and target
               (setq current-filter arg
                     tail (cddr tail))))
 
-           ((eq token :unset)
+           ((eq token :remove)
             (when current-filter
               (use-package-error
                (format
-                "%s: %s: `:unset' cannot be used while `:filter' is\
+                "%s: %s: `:remove' cannot be used while `:filter' is\
  active; clear it with `:filter nil' first"
                 name keyword)))
             (let* ((arg (use-package-keymap--require-arg
-                         name keyword :unset tail))
-                   (keys (use-package-keymap--parse-unset-arg
+                         name keyword :remove tail))
+                   (keys (use-package-keymap--parse-remove-arg
                           name keyword arg))
                    (pkg (funcall resolve-pkg)))
               (setq map-has-entries t)
               (dolist (k keys)
-                (push (list :kind 'unset
+                (push (list :kind 'remove
                             :maps current-maps
                             :key k
                             :pkg pkg)
@@ -780,8 +780,9 @@ VALUE-FORM is the binding expression."
       `(keymap-global-set ,key ,value-form)
     `(keymap-set ,map ,key ,value-form)))
 
-(defun use-package-keymap--unset-form (map key)
-  "Generate `keymap-global-unset' or `keymap-unset' for MAP and KEY."
+(defun use-package-keymap--remove-form (map key)
+  "Generate `keymap-global-unset' or `keymap-unset' with REMOVE = t.
+MAP is a keymap symbol and KEY is a normalized key string."
   (if (eq map 'global-map)
       `(keymap-global-unset ,key t)
     `(keymap-unset ,map ,key t)))
@@ -810,10 +811,10 @@ VALUE-FORM is the binding expression."
         (mapcar (lambda (m)
                   (use-package-keymap--set-form m key val))
                 (plist-get action :maps))))
-     ((eq kind 'unset)
+     ((eq kind 'remove)
       (let ((key (plist-get action :key)))
         (mapcar (lambda (m)
-                  (use-package-keymap--unset-form m key))
+                  (use-package-keymap--remove-form m key))
                 (plist-get action :maps))))
      ((eq kind 'autoload-keymap)
       (let ((key (plist-get action :key))
