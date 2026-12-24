@@ -16,9 +16,16 @@ this file.  If not, see <https://www.gnu.org/licenses/>.
 
 * use-package-keymap
 
-Keymap support for ~use-package~.  Requires Emacs 29.1 or later.
+Native Emacs 29+ keymap support for ~use-package~.  It registers ~:keymap~ and
+~:keymap*~ on top of built-in ~keymap-set~, ~keymap-unset~,
+~keymap-global-set~, ~keymap-global-unset~, and ~defvar-keymap~, replacing
+~:bind~, ~:bind*~, ~:bind-keymap~, and ~:bind-keymap*~ with zero dependency on
+~bind-key~.  Requires Emacs 29.1 or later.
 
-/This project is currently a scaffold; no functionality is implemented yet./
+All key specifications are validated and normalized at macroexpansion time, and
+regular bindings expand directly to static ~keymap-*~ calls without maintaining
+a global binding-history table.  Expanded configurations byte-compile with zero
+warnings under both ~use-package-expand-minimally~ set to ~nil~ and ~t~.
 
 ** Installation
 
@@ -47,12 +54,419 @@ and include ~use-package-keymap~:
 )
 #+end_src
 
+** Quick Start
+
+Load ~use-package-keymap~ before evaluating ~use-package~ declarations that use
+~:keymap~ or ~:keymap*~.  Both keywords imply deferred loading (unless
+~:demand t~ or ~:defer nil~ is given) and generate autoloads for bound command
+symbols automatically.
+
+#+begin_src emacs-lisp
+(require 'use-package-keymap)
+
+;; Single global binding (no extra enclosing list needed).
+(use-package foo
+  :keymap ("C-c f" . foo-open))
+
+;; Multiple global bindings and a high-priority override.
+(use-package bar
+  :keymap (("C-c b" . bar-open)
+           ("C-c B" . ("Open bar (other window)" . bar-open-other)))
+  :keymap* ("M-o" . bar-switch))
+#+end_src
+
+** Keywords and Expansion Model
+
+Loading ~use-package-keymap~ registers ~:keymap~ and ~:keymap*~ in
+~use-package-deferring-keywords~ and inserts them into ~use-package-keywords~
+immediately before ~:bind~ (after ~:after~ and before ~:init~ and ~:config~).
+
+| Keyword    | Default Target                    | Directives              |
+|------------+-----------------------------------+-------------------------|
+| ~:keymap~  | ~global-map~ (immediate)          | ~:map~, ~:package~,     |
+|            |                                   | ~:prefix-*~, ~:filter~, |
+|            |                                   | ~:unset~,               |
+|            |                                   | ~:autoload-keymap~      |
+| ~:keymap*~ | ~use-package-keymap-override-map~ | ~:filter~, ~:unset~,    |
+|            | (immediate, emulation priority)   | ~:autoload-keymap~      |
+
+Macroexpansion follows a strict three-part sandwich order:
+
+1. *Compile-time declarations*: outside minimal non-compiling expansions,
+   referenced external local keymaps receive an
+   ~(eval-when-compile (defvar MAP) ...)~ block (excluding ~global-map~,
+   ~use-package-keymap-override-map~, and keymaps declared inline by
+   ~:prefix-map~).
+2. *Package body*: forms produced by ~use-package-process-keywords~ (including
+   ~:commands~ autoloads, ~:init~, and ~:config~).  Because ~:init~ executes
+   before keymap forms, variables and custom keymaps initialized in ~:init~ are
+   ready before bindings run.
+3. *Keymap forms*: ~defvar-keymap~ declarations, immediate ~keymap-*~ calls,
+   and adjacent deferred operations sharing the same host package coalesced
+   into a single ~(with-eval-after-load 'PKG ...)~ block.
+
+Multiple ~:keymap~ or ~:keymap*~ blocks in the same ~use-package~ form are
+merged in declaration order and still coalesce adjacent same-host blocks.
+
+** Key Specifications
+
+Every key specification (in bindings, ~:prefix~, ~:unset~, and
+~:autoload-keymap~) is normalized to a ~key-valid-p~ string at compile time.
+
+| Input Form                 | Normalized Result         | Notes              |
+|----------------------------+---------------------------+--------------------|
+| ~"C-c f"~                  | ~"C-c f"~                 | ~key-valid-p~      |
+| ~[remap foo-old]~          | ~"<remap> <foo-old>"~     | No autoload on old |
+| ~[C-f5]~                   | ~"C-<f5>"~                | Round-trip checked |
+| ~[(control ?c) (meta ?g)]~ | ~"C-c M-g"~               | Modifier list      |
+| ~[mode-line mouse-1]~      | ~"<mode-line> <mouse-1>"~ | Mouse/area event   |
+
+Ambiguous or invalid key forms fail at macroexpansion time instead of failing
+silently at runtime:
+
+- Invalid key strings such as ~"C-c  a"~ or ~""~.
+- ~(kbd "C-c a")~ forms (write the string ~"C-c a"~ directly).
+- Empty vectors ~[]~ and default fallback slots ~[t]~ (which have no
+  ~keymap-set~ string syntax; use ~define-key~ in ~:config~ instead).
+- Ambiguous vectors such as ~[C-i]~, ~[C-m]~, ~[?\e ?a]~, or ~[M-RET]~ whose
+  ~key-description~ / ~key-parse~ round-trip does not match the original event
+  sequence (write an explicit string such as ~"TAB"~, ~"<tab>"~, or ~"M-a"~).
+
+#+begin_src emacs-lisp
+(use-package foo
+  :keymap (("C-c a" . foo-action)
+           ([remap bar-find] . foo-find)
+           ([C-f5] . foo-refresh)
+           ([(control ?c) (meta ?g)] . foo-goto)
+           ([mode-line mouse-1] . foo-mode-line-click)))
+#+end_src
+
+In ~([remap bar-find] . foo-find)~, only ~foo-find~ is registered as an
+autoload for ~foo~; ~bar-find~ is never autoloaded.
+
+** Binding Targets
+
+Regular bindings use dotted pairs ~(KEY . TARGET)~.  To preserve strict syntax
+checking and catch missing dots (such as ~("C-c a" foo-cmd)~ or
+~("C-c a" "Label" foo-cmd)~), the parser never recursively flattens nested
+sublists; only a single outermost double-parenthesized list (such as
+~:keymap ((("C-c a" . foo-a) ("C-c b" . foo-b)))~) is accepted for migration
+convenience.
+
+- Command symbol (~foo-cmd~ or ~#'foo-cmd~) :: Binds ~#'foo-cmd~ and registers
+  ~(foo-cmd . command)~ for autoloading.
+- Labeled command (~("Label" . foo-cmd)~ or ~("Label" . #'foo-cmd)~) :: Binds
+  ~(cons "Label" #'foo-cmd)~ (or a 4-element ~menu-item~ when ~:filter~ is
+  active) for menus and ~which-key~, and registers ~foo-cmd~ for autoloading.
+- ~nil~ :: Sets the slot to ~nil~ (~keymap-set~ / ~keymap-global-set~),
+  explicitly masking any parent keymap binding.  No autoload is generated.
+- ~(lambda ...)~ :: Preserved verbatim so the byte-compiler compiles a lexical
+  closure.  No autoload is generated.
+- ~(menu-item ...)~ :: Quoted as ~'(menu-item ...)~ (or preserved as written
+  when already quoted or backquoted).  No autoload is generated.
+- String or vector :: Keyboard macro literal passed directly without generating
+  an autoload.
+
+#+begin_src emacs-lisp
+(use-package foo
+  :keymap (("C-c 1" . foo-one)
+           ("C-c 2" . #'foo-two)
+           ("C-c 3" . ("Run foo" . foo-three))
+           ("C-c 4" . ("Run baz" . #'foo-four))
+           ("C-c 5" . nil)
+           ("C-c 6" . (lambda ()
+                        (interactive)
+                        (message "foo")))
+           ("C-c 7" . (menu-item "Foo item" foo-one
+                                 :enable (derived-mode-p 'prog-mode)))
+           ("C-c 8" . "C-a C-k")
+           ("C-c 9" . [?f ?o ?o])))
+#+end_src
+
+** Directives and Composition
+
+Directives operate as a linear stream inside ~:keymap~ (and the allowed subset
+inside ~:keymap*~).
+
+*** Target Keymaps and Load Timing (~:map~ and ~:package~)
+
+~:keymap~ starts targeting ~global-map~ with immediate evaluation.  Switching
+targets with ~:map~ resets any active ~:filter~ to ~nil~:
+
+- ~:map MAP~ or ~:map (MAP1 MAP2 ...)~ :: Switch to one or more local keymaps.
+  By default, local maps wait for the current ~use-package~ package via
+  ~(with-eval-after-load 'PKG ...)~.  Switching to ~:map global-map~ returns to
+  immediate ~keymap-global-set~ / ~keymap-global-unset~ calls.  Mixing
+  ~global-map~ with local maps in the same ~:map~ list is a compile-time error.
+- ~:package PKG~ :: Override the ~with-eval-after-load~ host package for the
+  current local ~:map~ block.
+- ~:package nil~ :: Apply bindings immediately without ~with-eval-after-load~
+  (for example, when the keymap already exists or was created in ~:init~).
+
+~:package~ is only permitted inside a non-global ~:map~ block and must appear
+before any bindings, ~:unset~, ~:autoload-keymap~, or ~:prefix-map~ entries in
+that block.
+
+#+begin_src emacs-lisp
+(use-package foo
+  :init
+  (defvar foo-scratch-map (make-sparse-keymap))
+  :keymap (;; Immediate global binding.
+           ("C-c f" . foo-open)
+           ;; Waits for `foo' (default host package).
+           :map foo-mode-map
+           ("a" . foo-alpha)
+           ("b" . foo-beta)
+           ;; Coalesces both maps into one `(with-eval-after-load 'bar ...)'.
+           :map (bar-mode-map baz-mode-map)
+           :package bar
+           ("C-c a" . foo-alpha)
+           ("C-c b" . foo-beta)
+           ;; Immediate local binding into a map created in `:init'.
+           :map foo-scratch-map
+           :package nil
+           ("x" . foo-exec)
+           ;; Return to `global-map' (immediate).
+           :map global-map
+           ("C-c F" . foo-close)))
+#+end_src
+
+*** Removing vs. Masking Bindings (~:unset~ and ~nil~)
+
+~:unset~ accepts a single key specification or a list of key specifications and
+always passes ~REMOVE = t~ to ~keymap-unset~ / ~keymap-global-unset~.
+
+| Form          | Generated Call             | Parent Keymap Effect          |
+|---------------+----------------------------+-------------------------------|
+| ~("a" . nil)~ | ~(keymap-set map "a" nil)~ | Masks parent; lookup is ~nil~ |
+| ~:unset "a"~  | ~(keymap-unset map "a" t)~ | Removes slot; parent shows    |
+
+#+begin_src emacs-lisp
+(use-package foo
+  :keymap (:map bar-mode-map
+           :package bar
+           ;; Block inherited binding on "a".
+           ("a" . nil)
+           ;; Physically remove "b", "c", and C-<f5> so parent bindings apply.
+           :unset "b"
+           :unset ("c" [C-f5])))
+#+end_src
+
+*** Conditional Bindings (~:filter~)
+
+~:filter SEXP~ gates subsequent bindings through a 4-element ~menu-item~ whose
+~:filter~ predicate returns the bound command only when ~SEXP~ evaluates
+non-nil, allowing the key to fall through to lower-precedence keymaps
+otherwise.  Clear the active filter with ~:filter nil~.
+
+- For a regular command ~("a" . foo-a)~, expands to
+  ~(list 'menu-item "" #'foo-a :filter (lambda (cmd) (when SEXP cmd)))~.
+- For a labeled command ~("b" . ("Foo B" . foo-b))~, places the label in the
+  ~menu-item~ name slot:
+  ~(list 'menu-item "Foo B" #'foo-b :filter (lambda (cmd) (when SEXP cmd)))~,
+  so ~keymap-lookup~ resolves cleanly to ~foo-b~ when enabled and ~nil~ when
+  disabled.
+- Switching targets with ~:map~ or ~:prefix-map~ automatically resets ~:filter~
+  to ~nil~.
+- ~:unset~ and ~:autoload-keymap~ cannot be used while ~:filter~ is active;
+  clear the filter with ~:filter nil~ first.
+
+#+begin_src emacs-lisp
+(use-package foo
+  :keymap (:map bar-mode-map
+           :package bar
+           :filter (bound-and-true-p foo-minor-mode)
+           ("a" . foo-alpha)
+           ("b" . ("Foo beta" . foo-beta))
+           :filter nil
+           ;; Unfiltered binding and static removal after clearing `:filter'.
+           ("c" . foo-gamma)
+           :unset "d"
+           ;; Switching `:map' resets any active `:filter' automatically.
+           :filter (bound-and-true-p foo-minor-mode)
+           :map baz-mode-map
+           :package baz
+           ("e" . foo-epsilon)))
+#+end_src
+
+*** Inline Prefix Keymaps (~:prefix-map~, ~:prefix~, ~:prefix-docstring~)
+
+These three directives declare a new prefix keymap inline, attach it in the
+surrounding ~:map~ and ~:package~ context, and switch subsequent bindings into
+the new map:
+
+- ~:prefix-map VAR~ (required) and ~:prefix KEY~ (required) must appear
+  adjacent to each other (in any order), optionally accompanied by an adjacent
+  ~:prefix-docstring DOC~.  Duplicate or incomplete directives fail at compile
+  time.
+- Expansion emits an empty ~(defvar-keymap VAR [:doc DOC])~ shell followed by
+  separate ~(keymap-set VAR ...)~ calls.  Because ~defvar-keymap~ preserves the
+  existing keymap variable on re-evaluation while ~keymap-set~ mutates it in
+  place, editing bindings and pressing ~C-M-x~ (~eval-defun~) updates the live
+  prefix map immediately.
+- After the handshake completes, the active target switches to ~VAR~ with
+  immediate evaluation (~:package nil~ semantics) and ~:filter~ reset to ~nil~.
+- You can mount a prefix map on ~global-map~, on a deferred local ~:map~, or
+  nest a second ~:prefix-map~ inside an outer one.
+
+#+begin_src emacs-lisp
+(use-package foo
+  :keymap (;; Prefix map mounted globally, with a nested sub-prefix map.
+           :prefix-docstring "Foo commands."
+           :prefix "C-c f"
+           :prefix-map foo-prefix-map
+           ("a" . foo-alpha)
+           ("b" . ("Beta" . foo-beta))
+           :prefix-map foo-extra-map
+           :prefix "x"
+           :prefix-docstring "Extra foo commands."
+           ("q" . foo-qux)
+           ;; Prefix map attached inside a deferred local keymap.
+           :map bar-mode-map
+           :package bar
+           :prefix-map foo-bar-map
+           :prefix "C-c b"
+           ("s" . foo-bar-sync)))
+#+end_src
+
+In the second half above, ~foo-bar-map~ is declared immediately via
+~(defvar-keymap foo-bar-map)~, attached to ~bar-mode-map~ inside
+~(with-eval-after-load 'bar (keymap-set bar-mode-map "C-c b" foo-bar-map))~,
+and populated immediately via ~(keymap-set foo-bar-map "s" #'foo-bar-sync)~.
+
+*** Lazy Keymap Loading (~:autoload-keymap~)
+
+~:autoload-keymap~ defers loading a package until a prefix key is first
+pressed, replacing ~:bind-keymap~ and ~:bind-keymap*~ while also supporting
+local keymaps and labels.  It accepts a single ~(KEY . MAP-VAR)~ or
+~(KEY . ("Label" . MAP-VAR))~ pair, or a list of such pairs.
+
+At runtime, each entry creates an isolated lexical closure (or returns the real
+keymap directly if the package is already loaded and ~MAP-VAR~ already holds a
+keymap):
+
+1. On first press, saves ~current-prefix-arg~ and the full triggering key
+   sequence ~(this-command-keys-vector)~.
+2. Loads the ~use-package~ package with ~(require PKG nil t)~ and verifies that
+   ~MAP-VAR~ is bound to a keymap.
+3. Replaces the *relative* ~KEY~ in place inside its owning target keymap (so a
+   single key ~"p"~ bound inside ~ctl-x-map~ replaces ~"p"~ in ~ctl-x-map~, not
+   ~"C-x p"~).
+4. Checks via ~keymap-lookup~ that the slot no longer resolves to the shim
+   closure (preventing infinite replay loops).
+5. Restores ~prefix-arg~ and prepends the full triggering key sequence ahead of
+   any existing ~unread-command-events~.
+
+#+begin_src emacs-lisp
+(use-package foo
+  :keymap (;; Global lazy prefix maps (list form with and without label).
+           :autoload-keymap (("C-c p" . ("Foo prefix" . foo-command-map))
+                             ("C-c q" . foo-aux-map))
+           ;; Same `foo-command-map' mounted on a local sub-map under a
+           ;; relative key `"p"' (isolated closure, no shared state).
+           :map bar-prefix-map
+           :package bar
+           :autoload-keymap ("p" . foo-command-map))
+  ;; Also mountable with emulation priority in `:keymap*'.
+  :keymap* (:autoload-keymap ("M-p" . ("Foo override" . foo-command-map))))
+#+end_src
+
+*** Global Overrides (~:keymap*~)
+
+~:keymap*~ targets ~use-package-keymap-override-map~, which is registered in
+~emulation-mode-map-alists~ and therefore takes precedence over major-mode and
+ordinary minor-mode keymaps.  It supports ~(KEY . TARGET)~, ~:filter~,
+~:unset~, and ~:autoload-keymap~, and rejects ~:map~, ~:package~,
+~:prefix-map~, ~:prefix~, and ~:prefix-docstring~ at compile time.
+
+#+begin_src emacs-lisp
+(use-package foo
+  :keymap* (("M-o" . foo-other-window)
+            :filter (not (minibufferp))
+            ("M-j" . ("Jump with foo" . foo-jump))
+            :filter nil
+            :unset "M-k"
+            :autoload-keymap ("M-f" . foo-command-map)))
+#+end_src
+
+** Combined Example
+
+The example below combines ~:init~, multiple ~:keymap~ clauses, ~:keymap*~,
+multi-map coalescing, ~:filter~, ~:unset~, nested ~:prefix-map~ declarations,
+and ~:autoload-keymap~ in one ~use-package~ declaration:
+
+#+begin_src emacs-lisp
+(use-package foo
+  :init
+  (defvar foo-ready-map (make-sparse-keymap))
+  (defvar foo-context-active nil)
+  :keymap (("C-c f" . foo-dispatch)
+           ("C-c g" . ("Foo grep" . #'foo-grep))
+           ([remap bar-jump] . foo-jump)
+           ([C-f5] . foo-refresh)
+           :autoload-keymap ("C-c p" . ("Foo map" . foo-command-map))
+           :map (bar-mode-map baz-mode-map)
+           :package bar
+           :filter foo-context-active
+           ("a" . foo-alpha)
+           ("b" . ("Beta" . foo-beta))
+           :filter nil
+           ("c" . nil)
+           :unset ("d" "e")
+           :prefix-map foo-qux-map
+           :prefix "C-c q"
+           :prefix-docstring "Qux helpers for bar and baz."
+           ("r" . foo-qux-run)
+           ("s" . (lambda ()
+                    (interactive)
+                    (foo-qux-status))))
+  :keymap (:map foo-ready-map
+           :package nil
+           ("x" . foo-exec))
+  :keymap* (("M-o" . foo-switch)
+            :filter foo-context-active
+            ("M-p" . ("Priority action" . foo-priority))))
+#+end_src
+
+In this declaration:
+
+- ~bar-mode-map~, ~baz-mode-map~, and ~foo-ready-map~ receive compile-time
+  ~(eval-when-compile (defvar ...))~ declarations, while ~foo-qux-map~ does not
+  because ~(defvar-keymap foo-qux-map ...)~ declares it inline.
+- ~:init~ runs before any keymap bindings so ~foo-ready-map~ and
+  ~foo-context-active~ are already initialized.
+- Adjacent ~bar-mode-map~ and ~baz-mode-map~ bindings and unsets coalesce into
+  one ~(with-eval-after-load 'bar ...)~ block; ~foo-qux-map~ is then declared
+  at top level via ~defvar-keymap~, and its attachment to both maps coalesces
+  into a ~(with-eval-after-load 'bar ...)~ block.
+- ~foo-qux-map~ and ~foo-ready-map~ bindings execute immediately at top level.
+- Autoloads are generated only for ~foo-dispatch~, ~foo-grep~, ~foo-jump~,
+  ~foo-refresh~, ~foo-alpha~, ~foo-beta~, ~foo-qux-run~, ~foo-exec~,
+  ~foo-switch~, and ~foo-priority~ (not ~bar-jump~, ~foo-command-map~, or the
+  anonymous ~lambda~).
+
+** Variables
+
+- ~use-package-keymap-override-map~ :: Sparse keymap populated by ~:keymap*~
+  and activated globally through ~emulation-mode-map-alists~.
+
 ** Development
 
-Run ~nix develop~ for the development shell and ~nix fmt~ to format the
-repository.  The Lisp formatter comes from
+Run ~nix develop~ for the development shell and ~nix fmt~ to format tracked
+Lisp and Nix files.  The Lisp formatter comes from
 [[https://github.com/brsvh/emacs-elfmt][emacs-elfmt]], pinned in
 ~tool/flake.lock~.
+
+Validate byte-compilation and run the ERT test suite in batch Emacs:
+
+#+begin_src sh
+nix develop -c emacs -Q --batch -L lisp -L test \
+  --eval '(setq byte-compile-error-on-warn t)' \
+  -f batch-byte-compile lisp/use-package-keymap.el \
+  test/use-package-keymap-tests.el
+nix develop -c emacs -Q --batch -L lisp -L test \
+  -l use-package-keymap-tests -f ert-run-tests-batch-and-exit
+#+end_src
 
 Update both sets of flake inputs with ~nix flake update~ and
 ~nix flake update --flake ./tool~.
