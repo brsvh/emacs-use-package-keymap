@@ -92,14 +92,13 @@ Loading ~use-package-keymap~ registers ~:keymap~ and ~:keymap*~ in
 ~use-package-deferring-keywords~ and inserts them into ~use-package-keywords~
 immediately before ~:bind~ (after ~:after~ and before ~:init~ and ~:config~).
 
-| Keyword    | Default Target                    | Directives              |
-|------------+-----------------------------------+-------------------------|
-| ~:keymap~  | ~global-map~ (immediate)          | ~:map~, ~:package~,     |
-|            |                                   | ~:prefix-*~, ~:filter~, |
-|            |                                   | ~:unset~,               |
-|            |                                   | ~:autoload-keymap~      |
-| ~:keymap*~ | ~use-package-keymap-override-map~ | ~:filter~, ~:unset~,    |
-|            | (immediate, emulation priority)   | ~:autoload-keymap~      |
+- ~:keymap~ :: Defaults to ~global-map~ (immediate evaluation) and accepts
+  ~(KEY . TARGET)~ bindings together with ~:map~, ~:package~, ~:prefix-map~,
+  ~:prefix~, ~:prefix-docstring~, ~:filter~, ~:unset~, and ~:autoload-keymap~.
+- ~:keymap*~ :: Targets ~use-package-keymap-override-map~ (immediate
+  evaluation, emulation priority via ~emulation-mode-map-alists~) and accepts
+  ~(KEY . TARGET)~ bindings together with ~:filter~, ~:unset~, and
+  ~:autoload-keymap~.
 
 Macroexpansion follows a strict three-part sandwich order:
 
