@@ -101,8 +101,6 @@ in
 
         repos = [
           {
-            repo = "local";
-
             hooks = [
               {
                 entry = "treefmt --fail-on-change";
@@ -116,6 +114,8 @@ in
                 ];
               }
             ];
+
+            repo = "local";
           }
         ];
       };
@@ -132,6 +132,7 @@ in
             git
             prek
             runtimeShell
+            treefmt
             writeScript
             ;
 
@@ -160,7 +161,7 @@ in
                   formatters
                   ++ [
                     git
-                    pkgs.treefmt
+                    treefmt
                   ]
                 )
               }:"$PATH"

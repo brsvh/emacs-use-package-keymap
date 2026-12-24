@@ -123,9 +123,11 @@
 
             emacsPackages = pkgs.emacsPackagesFor pkgs.emacs;
 
-            emacs = emacsPackages.emacsWithPackages (epkgs: [
-              epkgs.use-package-keymap
-            ]);
+            emacs = emacsPackages.emacsWithPackages (
+              epkgs: with epkgs; [
+                use-package-keymap
+              ]
+            );
           in
           {
             _module = {
